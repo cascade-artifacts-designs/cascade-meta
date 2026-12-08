@@ -11,7 +11,13 @@ from pathlib import Path
 from params.runparams import DO_ASSERT, PATH_TO_TMP, NO_REMOVE_TMPFILES
 from functools import cache
 
+# Default spike start address
 SPIKE_STARTADDR = 0x80000000
+# Amount of memory to reserve to avoid clashing with spike's generated DTB.
+# Should be enough for cascade tests.
+# Alternatively, may use --disable-dtb to skip adding the UART/CLINT/PLIC,
+# but that also omits the FDT from guest memory.
+SPIKE_MEMSIZE = 0x4000000
 SPIKE_MEDELEG_MASK = 0xb3ff
 
 ###
@@ -21,6 +27,25 @@ SPIKE_MEDELEG_MASK = 0xb3ff
 FPREG_ABINAMES = [
     'ft0', 'ft1', 'ft2', 'ft3', 'ft4', 'ft5', 'ft6', 'ft7', 'fs0', 'fs1', 'fa0', 'fa1', 'fa2', 'fa3', 'fa4', 'fa5', 'fa6', 'fa7', 'fs2', 'fs3', 'fs4', 'fs5', 'fs6', 'fs7', 'fs8', 'fs9', 'fs10', 'fs11', 'ft8', 'ft9', 'ft10', 'ft11'
 ]
+
+# @brief Generate spike command line to feed to subprocess.run()
+# @param elfpath filename of test binary
+# @param rvflags march flags
+# @param startpc address to load test at
+# @param extra_args list of additional spike arguments to supply
+# @return constructed spike shell command (string list)
+def gen_spike_shell_command(elfpath: str, rvflags: str, startpc: int, extra_args: list):
+    spike_shell_command = [
+        "spike",
+        f"--isa={rvflags}",
+        f"--pc={startpc:#x}",
+    ]
+    if startpc != SPIKE_STARTADDR:
+        spike_shell_command.append(f"-m{startpc:#x}:{SPIKE_MEMSIZE:#x}")
+    if len(extra_args) > 0:
+        spike_shell_command += extra_args
+    spike_shell_command.append(elfpath)
+    return spike_shell_command
 
 # From a text such as
 # zero: 0x0000000000000000  ra: 0x0000000000000000  sp: 0x0000000000000000  gp: 0x0000000000000000
@@ -132,14 +157,7 @@ def run_trace_regs_at_pc_locs(identifier_str: str, elfpath: str, rvflags: str, s
     path_to_debug_file = __gen_spike_dbgcmd_file_for_trace_regs_at_pc_locs(identifier_str, startpc, regdump_reqs, dump_final_reg_vals, final_addr, num_fp_regs, dump_freg_format)
 
     # Second, run the Spike command
-    spike_shell_command = (
-        "spike",
-        "-d",
-        f"--debug-cmd={path_to_debug_file}",
-        f"--isa={rvflags}",
-        f"--pc={startpc}",
-        elfpath
-    )
+    spike_shell_command = gen_spike_shell_command(elfpath, rvflags, startpc, ["-d", f"--debug-cmd={path_to_debug_file}"])
 
     try:
         spike_out = subprocess.run(spike_shell_command, capture_output=True, timeout=get_spike_timeout_seconds()).stderr
@@ -193,14 +211,7 @@ def run_trace_all_pcs(identifier_str: str, elfpath: str, rvflags: str, numinstrs
     path_to_debug_file = __gen_spike_dbgcmd_file_for_trace_pcs(identifier_str, numinstrs, startpc, dump_final_reg_vals, num_fp_regs)
     
     # Second, run the Spike command
-    spike_shell_command = (
-        "spike",
-        "-d",
-        f"--debug-cmd={path_to_debug_file}",
-        f"--isa={rvflags}",
-        f"--pc={startpc}",
-        elfpath
-    )
+    spike_shell_command = gen_spike_shell_command(elfpath, rvflags, startpc, ["-d", f"--debug-cmd={path_to_debug_file}"])
 
     try:
         spike_out = subprocess.run(spike_shell_command, capture_output=True, timeout=get_spike_timeout_seconds()).stderr
@@ -270,14 +281,7 @@ def calibrate_spikespeed(numinstrs:int = 10000) -> list:
     gen_elf(rv32i_jal(0, 0).to_bytes(4, 'little'), SPIKE_STARTADDR, SPIKE_STARTADDR, elfpath, False)
 
     # Run the Spike command
-    spike_shell_command = (
-        "spike",
-        "-d",
-        f"--debug-cmd={path_to_debug_file}",
-        f"--isa={'rv32i'}",
-        f"--pc={SPIKE_STARTADDR}",
-        elfpath
-    )
+    spike_shell_command = gen_spike_shell_command(elfpath, 'rv32i', SPIKE_STARTADDR, ["-d", f"--debug-cmd={path_to_debug_file}"])
 
     ns_before = time_ns()
     subprocess.run(spike_shell_command, capture_output=True)

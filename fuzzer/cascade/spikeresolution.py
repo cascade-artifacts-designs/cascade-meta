@@ -4,7 +4,7 @@
 
 from params.runparams import DO_ASSERT, NO_REMOVE_TMPFILES, USE_COMPRESSED
 from common.designcfgs import get_design_march_flags, get_design_march_flags_nocompressed
-from common.spike import run_trace_all_pcs, run_trace_regs_at_pc_locs, SPIKE_STARTADDR, FPREG_ABINAMES
+from common.spike import run_trace_all_pcs, run_trace_regs_at_pc_locs, FPREG_ABINAMES
 
 
 def spike_isa_for_rtl_elf(design_name: str) -> str:
@@ -202,7 +202,7 @@ def _feed_regdump_to_instrs(fuzzerstate, regdumps: list):
             if isinstance(bb_instr, PlaceholderProducerInstr0) or isinstance(bb_instr, PlaceholderProducerInstr1):
                 if bb_instr.producer_id in producer_id_to_rdepval:
                     # Rationale: target_addr = rdep ^ rprod, where target_addr is spike_resolution_offset
-                    bb_instr.rtl_offset = producer_id_to_rdepval[bb_instr.producer_id] ^ bb_instr.spike_resolution_offset ^ SPIKE_STARTADDR
+                    bb_instr.rtl_offset = producer_id_to_rdepval[bb_instr.producer_id] ^ bb_instr.spike_resolution_offset ^ fuzzerstate.design_base_addr
                 else:
                     # If this producer is never used, then we need to ensure that it remains the same as in the Spike resolution
                     bb_instr.rtl_offset = bb_instr.spike_resolution_offset
@@ -216,10 +216,10 @@ def _transmit_addrs_to_producers_for_spike_resolution(fuzzerstate):
                     # So far, I think the only CSR that does not tolerate random values and that has a producer id is tvec.
                     # In the future, we may want to check the type of instruction that has this producer id
                     fuzzerstate.producer_id_to_tgtaddr[bb_instr.producer_id] = random.randrange(1 << 30) << 2
-                bb_instr.spike_resolution_offset = fuzzerstate.producer_id_to_tgtaddr[bb_instr.producer_id]
+                bb_instr.spike_resolution_offset = (fuzzerstate.producer_id_to_tgtaddr[bb_instr.producer_id] + fuzzerstate.design_base_addr) ^ fuzzerstate.design_base_addr
             elif isinstance(bb_instr, PlaceholderProducerInstr1):
                 # print('Determ for prod id', bb_instr.producer_id, hex(fuzzerstate.producer_id_to_tgtaddr[bb_instr.producer_id]))
-                bb_instr.spike_resolution_offset = fuzzerstate.producer_id_to_tgtaddr[bb_instr.producer_id]
+                bb_instr.spike_resolution_offset = (fuzzerstate.producer_id_to_tgtaddr[bb_instr.producer_id] + fuzzerstate.design_base_addr) ^ fuzzerstate.design_base_addr
 
 # Check that the PC trace from spike matches with the expected PC trace
 def _check_pc_trace_from_spike(fuzzerstate, spike_pc_seq):
@@ -246,7 +246,7 @@ def _check_pc_trace_from_spike(fuzzerstate, spike_pc_seq):
         for bb_instr_id, bb_instr in enumerate(bb_instrlist):
             spike_pc = spike_pc_seq[curr_id_in_spike_pc_seq]
             curr_id_in_spike_pc_seq += 1
-            expected_pc = SPIKE_STARTADDR + fuzzerstate.bb_start_addr_seq[bb_id] + 4*bb_instr_id
+            expected_pc = fuzzerstate.design_base_addr + fuzzerstate.bb_start_addr_seq[bb_id] + 4*bb_instr_id
 
             if spike_pc != expected_pc:
                 raise ValueError(f"PC mismatch: spike said `{hex(spike_pc)}`, but we expected `{hex(expected_pc)}`. BB id: `{hex(bb_id)}`, instr id: `{hex(bb_instr_id)}`. Prev pc: `{hex(prev_pc)}`. Spike instr id: {curr_id_in_spike_pc_seq}. Fuzzerstate identification: {fuzzerstate.instance_to_str()}")
@@ -260,7 +260,7 @@ def _check_pc_trace_from_spike(fuzzerstate, spike_pc_seq):
                 curr_id_in_spike_pc_seq += 1
 
     # Check that the final bb is reached
-    assert(spike_pc_seq[curr_id_in_spike_pc_seq] == SPIKE_STARTADDR + fuzzerstate.final_bb_base_addr), f"spike_pc_seq[curr_id_in_spike_pc_seq]: `{hex(spike_pc_seq[curr_id_in_spike_pc_seq])}`, fuzzerstate.final_bb_base_addr: {hex(SPIKE_STARTADDR + fuzzerstate.final_bb_base_addr)}"
+    assert(spike_pc_seq[curr_id_in_spike_pc_seq] == fuzzerstate.design_base_addr + fuzzerstate.final_bb_base_addr), f"spike_pc_seq[curr_id_in_spike_pc_seq]: `{hex(spike_pc_seq[curr_id_in_spike_pc_seq])}`, fuzzerstate.final_bb_base_addr: {hex(fuzzerstate.design_base_addr + fuzzerstate.final_bb_base_addr)}"
 
 
 # Takes a fuzzerstate after its basic blocks were generated.
@@ -271,12 +271,12 @@ def spike_resolution(fuzzerstate, check_pc_spike_again: bool = False):
     design_name = fuzzerstate.design_name
     _transmit_addrs_to_producers_for_spike_resolution(fuzzerstate)
     # print('start addrs', list(map(hex, fuzzerstate.bb_start_addr_seq)))
-    spike_resolution_elfpath = gen_elf_from_bbs(fuzzerstate, True, 'spikeresol', fuzzerstate.instance_to_str(), SPIKE_STARTADDR)
+    spike_resolution_elfpath = gen_elf_from_bbs(fuzzerstate, True, 'spikeresol', fuzzerstate.instance_to_str(), fuzzerstate.design_base_addr)
     # print('Spike resolution elfpath:', spike_resolution_elfpath)
     regdump_reqs = gen_regdump_reqs(fuzzerstate)
     flat_instr_objs = list(itertools.chain.from_iterable(fuzzerstate.instr_objs_seq))
     # len(flat_instr_objs)+1: the +1 is to reach the final basic block and thereby overwrite the potential destination register of a jal/jalr
-    regvals, (finalintregvals_spikeresol, finalfpuregvals_spikeresol) = run_trace_regs_at_pc_locs(fuzzerstate.instance_to_str(), spike_resolution_elfpath, get_design_march_flags_nocompressed(design_name), SPIKE_STARTADDR, regdump_reqs, True, fuzzerstate.final_bb_base_addr+SPIKE_STARTADDR, fuzzerstate.num_pickable_floating_regs if fuzzerstate.design_has_fpu else 0, fuzzerstate.design_has_fpud)
+    regvals, (finalintregvals_spikeresol, finalfpuregvals_spikeresol) = run_trace_regs_at_pc_locs(fuzzerstate.instance_to_str(), spike_resolution_elfpath, get_design_march_flags_nocompressed(design_name), fuzzerstate.design_base_addr, regdump_reqs, True, fuzzerstate.final_bb_base_addr+fuzzerstate.design_base_addr, fuzzerstate.num_pickable_floating_regs if fuzzerstate.design_has_fpu else 0, fuzzerstate.design_has_fpud)
     if not NO_REMOVE_TMPFILES:
         os.remove(spike_resolution_elfpath)
         del spike_resolution_elfpath
@@ -288,8 +288,8 @@ def spike_resolution(fuzzerstate, check_pc_spike_again: bool = False):
 
     # Use spike to check the rtl elf if requested
     if check_pc_spike_again:
-        # Generate the RTL ELF, but located for spike at SPIKE_STARTADDR
-        rtl_spike_elfpath = gen_elf_from_bbs(fuzzerstate, False, 'spikedoublecheck', fuzzerstate.instance_to_str(), SPIKE_STARTADDR)
+        # Generate the RTL ELF
+        rtl_spike_elfpath = gen_elf_from_bbs(fuzzerstate, False, 'spikedoublecheck', fuzzerstate.instance_to_str(), fuzzerstate.design_base_addr)
         if NO_REMOVE_TMPFILES:
             print('rtl_spike_elfpath:', rtl_spike_elfpath)
         # When the RTL ELF contains compressed pairs (c.<op> | c.nop), each
@@ -305,7 +305,7 @@ def spike_resolution(fuzzerstate, check_pc_spike_again: bool = False):
             if isinstance(instr, BranchInstruction) and getattr(instr, 'plan_taken', False):
                 continue
             n_extra_cnop_steps += 1
-        rtl_spike_pc_seq, (finalintregvals_spikecheck, finalfpuregvals_spikecheck) = run_trace_all_pcs(fuzzerstate.instance_to_str(), rtl_spike_elfpath, spike_isa_for_rtl_elf(design_name), len(flat_instr_objs)+n_extra_cnop_steps+1, SPIKE_STARTADDR, True,  fuzzerstate.num_pickable_floating_regs if fuzzerstate.design_has_fpu else 0, fuzzerstate.design_has_fpud, fuzzerstate)
+        rtl_spike_pc_seq, (finalintregvals_spikecheck, finalfpuregvals_spikecheck) = run_trace_all_pcs(fuzzerstate.instance_to_str(), rtl_spike_elfpath, spike_isa_for_rtl_elf(design_name), len(flat_instr_objs)+n_extra_cnop_steps+1, fuzzerstate.design_base_addr, True,  fuzzerstate.num_pickable_floating_regs if fuzzerstate.design_has_fpu else 0, fuzzerstate.design_has_fpud, fuzzerstate)
         if not NO_REMOVE_TMPFILES:
             os.remove(rtl_spike_elfpath)
             del rtl_spike_elfpath

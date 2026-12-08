@@ -5,7 +5,7 @@
 # Compare the execution of two ELFs on spike
 
 from common.designcfgs import get_design_march_flags_nocompressed, is_design_32bit
-from common.spike import SPIKE_STARTADDR, FPREG_ABINAMES, get_spike_timeout_seconds
+from common.spike import SPIKE_STARTADDR, FPREG_ABINAMES, get_spike_timeout_seconds, gen_spike_shell_command
 from params.runparams import DO_ASSERT, NO_REMOVE_TMPFILES, PATH_TO_TMP
 from cascade.basicblock import gen_basicblocks
 from cascade.cfinstructionclasses import JALInstruction, RegImmInstruction
@@ -40,14 +40,7 @@ def gen_full_trace_for_instrs(elfpath: str, rvflags: str, startpc: int, numinstr
     print(f"Generated debug file: {path_to_debug_file}")
 
     # Second, run the Spike command
-    spike_shell_command = (
-        "spike",
-        "-d",
-        f"--debug-cmd={path_to_debug_file}",
-        f"--isa={rvflags}",
-        f"--pc={SPIKE_STARTADDR}",
-        elfpath
-    )
+    spike_shell_command = gen_spike_shell_command(elfpath, rvflags, startpc, ["-d", f"--debug-cmd={path_to_debug_file}"])
 
     print(f"Running Spike command: {' '.join(filter(lambda s: '--debug-cmd' not in s, spike_shell_command))}  Debug file: {path_to_debug_file}")
 

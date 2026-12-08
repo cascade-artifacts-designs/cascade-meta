@@ -5,7 +5,7 @@
 # This module is for debugging the context setter.
 
 from common.designcfgs import get_design_march_flags_nocompressed, get_design_boot_addr
-from common.spike import SPIKE_STARTADDR, FPREG_ABINAMES, get_spike_timeout_seconds
+from common.spike import SPIKE_STARTADDR, FPREG_ABINAMES, get_spike_timeout_seconds, gen_spike_shell_command
 from params.runparams import NO_REMOVE_TMPFILES, PATH_TO_TMP
 from cascade.basicblock import gen_basicblocks
 from cascade.fuzzsim import SimulatorEnum
@@ -186,14 +186,7 @@ def gen_full_trace(elfpath: str, rvflags: str, startpc: int, numinstrs: int, is_
     print(f"Generated debug file: {path_to_debug_file}")
 
     # Second, run the Spike command
-    spike_shell_command = (
-        "spike",
-        "-d",
-        f"--debug-cmd={path_to_debug_file}",
-        f"--isa={rvflags}",
-        f"--pc={SPIKE_STARTADDR}",
-        elfpath
-    )
+    spike_shell_command = gen_spike_shell_command(elfpath, rvflags, startpc, ["-d", f"--debug-cmd={path_to_debug_file}"])
 
     print(f"Running Spike command: {' '.join(filter(lambda s: '--debug-cmd' not in s, spike_shell_command))}  Debug file: {path_to_debug_file}")
 
@@ -220,13 +213,13 @@ def parse_full_trace(spike_out: str, is_64bit: bool):
             ret[instr_id].append(spike_out_splitted[entry_start + elem_id])
     return ret
 
-def compare_parsed_traces(expected_trace: List[List[str]], actual_trace: List[List[str]], instr_addrs):
+def compare_parsed_traces(expected_trace: List[List[str]], actual_trace: List[List[str]], instr_addrs, startpc):
     num_matches = 0
     num_mismatches = 0
     for instr_id in range(len(expected_trace)):
         for elem_id in range(len(expected_trace[instr_id])):
             if expected_trace[instr_id][elem_id] != actual_trace[instr_id][elem_id]:
-                print(f"Instr {instr_id} {hex(SPIKE_STARTADDR+instr_addrs[instr_id])} , elem id `{ELEM_PRETTY[elem_id]}`: Unexpected value in the full trace. Expected: {expected_trace[instr_id][elem_id]} -- Actual: {actual_trace[instr_id][elem_id]}")
+                print(f"Instr {instr_id} {hex(startpc+instr_addrs[instr_id])} , elem id `{ELEM_PRETTY[elem_id]}`: Unexpected value in the full trace. Expected: {expected_trace[instr_id][elem_id]} -- Actual: {actual_trace[instr_id][elem_id]}")
                 num_mismatches += 1
             else:
                 num_matches += 1
@@ -278,7 +271,7 @@ def debug_top(memsize: int, design_name: str, randseed: int, nmax_bbs: int, auth
     if not FROM_FILE:
         expected_rtl_elfpath = gen_elf_from_bbs(fuzzerstate, False, 'debugctx_expected', fuzzerstate.instance_to_str(), fuzzerstate.design_base_addr)
         start_addr = fuzzerstate.bb_start_addr_seq[start_bb] + 4*start_instr # NO_COMPRESSED
-        expected_spike_out = gen_full_trace(expected_rtl_elfpath, get_design_march_flags_nocompressed(design_name), start_addr + SPIKE_STARTADDR, num_interesting_instrs, fuzzerstate.is_design_64bit)
+        expected_spike_out = gen_full_trace(expected_rtl_elfpath, get_design_march_flags_nocompressed(design_name), start_addr + fuzzerstate.design_base_addr, num_interesting_instrs, fuzzerstate.is_design_64bit)
         with open(os.path.join(PATH_TO_TMP, 'spike_expected_trace.txt'), 'w') as f:
             f.write(expected_spike_out)
             print(f"Expected trace written to {os.path.join(PATH_TO_TMP, 'spike_expected_trace.txt')}")
@@ -297,7 +290,7 @@ def debug_top(memsize: int, design_name: str, randseed: int, nmax_bbs: int, auth
     if not FROM_FILE:
         reduced_fuzzerstate = _save_ctx_and_jump_to_pillar_specific_instr(fuzzerstate, start_bb, start_instr)
         reduced_rtl_elfpath = gen_elf_from_bbs(fuzzerstate, False, 'debugctx_reduced', reduced_fuzzerstate.instance_to_str(), reduced_fuzzerstate.design_base_addr)
-        reduced_spike_out = gen_full_trace(reduced_rtl_elfpath, get_design_march_flags_nocompressed(design_name), start_addr + SPIKE_STARTADDR, num_interesting_instrs, fuzzerstate.is_design_64bit)
+        reduced_spike_out = gen_full_trace(reduced_rtl_elfpath, get_design_march_flags_nocompressed(design_name), start_addr + reduced_fuzzerstate.design_base_addr, num_interesting_instrs, fuzzerstate.is_design_64bit)
         with open(os.path.join(PATH_TO_TMP, 'spike_reduced_trace.txt'), 'w') as f:
             f.write(reduced_spike_out)
             print(f"Expected trace written to {os.path.join(PATH_TO_TMP, 'spike_reduced_trace.txt')}")
@@ -309,7 +302,7 @@ def debug_top(memsize: int, design_name: str, randseed: int, nmax_bbs: int, auth
 
     # Compare the traces
     # compare_parsed_traces(expected_trace, spikecheck_trace)
-    compare_parsed_traces(expected_trace, reduced_trace, instr_addrs)
+    compare_parsed_traces(expected_trace, reduced_trace, instr_addrs, fuzzerstate.design_base_addr)
 
 
 # Takes a fuzzerstate after its basic blocks were generated.
@@ -322,14 +315,16 @@ def spike_resolution_debug(fuzzerstate, check_pc_spike_again: bool, start_bb: in
     import itertools
     
     design_name = fuzzerstate.design_name
+    startpc = fuzzerstate.design_base_addr
+
     _transmit_addrs_to_producers_for_spike_resolution(fuzzerstate)
     # print('start addrs', list(map(hex, fuzzerstate.bb_start_addr_seq)))
-    spike_resolution_elfpath = gen_elf_from_bbs(fuzzerstate, True, 'spikeresol', fuzzerstate.instance_to_str(), SPIKE_STARTADDR)
+    spike_resolution_elfpath = gen_elf_from_bbs(fuzzerstate, True, 'spikeresol', fuzzerstate.instance_to_str(), startpc)
     # print('Spike resolution elfpath:', spike_resolution_elfpath)
     regdump_reqs = gen_regdump_reqs(fuzzerstate)
     flat_instr_objs = list(itertools.chain.from_iterable(fuzzerstate.instr_objs_seq))
     # len(flat_instr_objs)+1: the +1 is to reach the final basic block and thereby overwrite the potential destination register of a jal/jalr
-    regvals, (finalintregvals_spikeresol, finalfpuregvals_spikeresol) = run_trace_regs_at_pc_locs(fuzzerstate.instance_to_str(), spike_resolution_elfpath, get_design_march_flags_nocompressed(design_name), SPIKE_STARTADDR, regdump_reqs, True, fuzzerstate.final_bb_base_addr+SPIKE_STARTADDR, fuzzerstate.num_pickable_floating_regs if fuzzerstate.design_has_fpu else 0, fuzzerstate.design_has_fpud)
+    regvals, (finalintregvals_spikeresol, finalfpuregvals_spikeresol) = run_trace_regs_at_pc_locs(fuzzerstate.instance_to_str(), spike_resolution_elfpath, get_design_march_flags_nocompressed(design_name), startpc, regdump_reqs, True, fuzzerstate.final_bb_base_addr+startpc, fuzzerstate.num_pickable_floating_regs if fuzzerstate.design_has_fpu else 0, fuzzerstate.design_has_fpud)
     if not NO_REMOVE_TMPFILES:
         os.remove(spike_resolution_elfpath)
         del spike_resolution_elfpath
@@ -342,12 +337,12 @@ def spike_resolution_debug(fuzzerstate, check_pc_spike_again: bool, start_bb: in
     # Use spike to check the rtl elf if requested
     assert check_pc_spike_again
     if check_pc_spike_again:
-        # Generate the RTL ELF, but located for spike at SPIKE_STARTADDR
-        rtl_spike_elfpath = gen_elf_from_bbs(fuzzerstate, False, 'spikedoublecheck', fuzzerstate.instance_to_str(), SPIKE_STARTADDR)
+        # Generate the RTL ELF
+        rtl_spike_elfpath = gen_elf_from_bbs(fuzzerstate, False, 'spikedoublecheck', fuzzerstate.instance_to_str(), startpc)
         if NO_REMOVE_TMPFILES:
             print('rtl_spike_elfpath:', rtl_spike_elfpath)
         
         start_addr = fuzzerstate.bb_start_addr_seq[start_bb] + 4*start_instr # NO_COMPRESSED
-        spikecheck_out = gen_full_trace(rtl_spike_elfpath, get_design_march_flags_nocompressed(design_name), start_addr + SPIKE_STARTADDR, num_interesting_instrs, fuzzerstate.is_design_64bit)
+        spikecheck_out = gen_full_trace(rtl_spike_elfpath, get_design_march_flags_nocompressed(design_name), start_addr + startpc, num_interesting_instrs, fuzzerstate.is_design_64bit)
 
         return spikecheck_out
