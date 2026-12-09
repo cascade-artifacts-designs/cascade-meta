@@ -216,10 +216,10 @@ def _transmit_addrs_to_producers_for_spike_resolution(fuzzerstate):
                     # So far, I think the only CSR that does not tolerate random values and that has a producer id is tvec.
                     # In the future, we may want to check the type of instruction that has this producer id
                     fuzzerstate.producer_id_to_tgtaddr[bb_instr.producer_id] = random.randrange(1 << 30) << 2
-                bb_instr.spike_resolution_offset = (fuzzerstate.producer_id_to_tgtaddr[bb_instr.producer_id] + fuzzerstate.design_base_addr) ^ fuzzerstate.design_base_addr
+                bb_instr.spike_resolution_offset = ((fuzzerstate.producer_id_to_tgtaddr[bb_instr.producer_id] + fuzzerstate.design_base_addr) & 0xFFFFFFFF) ^ fuzzerstate.design_base_addr
             elif isinstance(bb_instr, PlaceholderProducerInstr1):
                 # print('Determ for prod id', bb_instr.producer_id, hex(fuzzerstate.producer_id_to_tgtaddr[bb_instr.producer_id]))
-                bb_instr.spike_resolution_offset = (fuzzerstate.producer_id_to_tgtaddr[bb_instr.producer_id] + fuzzerstate.design_base_addr) ^ fuzzerstate.design_base_addr
+                bb_instr.spike_resolution_offset = ((fuzzerstate.producer_id_to_tgtaddr[bb_instr.producer_id] + fuzzerstate.design_base_addr) & 0xFFFFFFFF) ^ fuzzerstate.design_base_addr
 
 # Check that the PC trace from spike matches with the expected PC trace
 def _check_pc_trace_from_spike(fuzzerstate, spike_pc_seq):

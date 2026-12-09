@@ -33,7 +33,7 @@ def compare_executions(design_name: str, elf_path_1: str, elf_path_2: str, numin
     instr_addr_seq = list(map(lambda x: int(x[0], base=16) - SPIKE_STARTADDR, parsed_trace_1))
 
     # Compare the traces
-    compare_parsed_traces(parsed_trace_1, parsed_trace_2, instr_addr_seq)
+    compare_parsed_traces(parsed_trace_1, parsed_trace_2, instr_addr_seq, SPIKE_STARTADDR)
 
 def gen_full_trace_for_instrs(elfpath: str, rvflags: str, startpc: int, numinstrs: int, is_64bit: bool):
     path_to_debug_file = _gen_spike_dbgcmd_file_for_full_trace(numinstrs, startpc, is_64bit)

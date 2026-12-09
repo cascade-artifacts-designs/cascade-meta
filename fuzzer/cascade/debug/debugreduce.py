@@ -5,7 +5,7 @@
 # This module is for debugging the context setter.
 
 from common.designcfgs import get_design_march_flags_nocompressed, get_design_boot_addr
-from common.spike import SPIKE_STARTADDR, FPREG_ABINAMES, get_spike_timeout_seconds, gen_spike_shell_command
+from common.spike import FPREG_ABINAMES, get_spike_timeout_seconds, gen_spike_shell_command
 from params.runparams import NO_REMOVE_TMPFILES, PATH_TO_TMP
 from cascade.basicblock import gen_basicblocks
 from cascade.fuzzsim import SimulatorEnum
@@ -107,7 +107,6 @@ NOPIZE_SANDWICH_INSTRUCTIONS = False # Not fully implemented & tested, hence do 
 FLATTEN_SANDWICH_INSTRUCTIONS = False # Not fully implemented & tested, hence do not yet set to True
 
 def _gen_spike_dbgcmd_file_for_full_trace(numinstrs: int, startpc: int, is_64bit: bool):
-    assert startpc >= SPIKE_STARTADDR
     path_to_debug_file = os.path.join(PATH_TO_TMP, 'dbgcmds', f"cmds_fulltrace{startpc:x}_{numinstrs}.txt")
     Path(os.path.dirname(path_to_debug_file)).mkdir(parents=True, exist_ok=True)
     spike_debug_commands = [
@@ -181,12 +180,13 @@ def _gen_spike_dbgcmd_file_for_full_trace(numinstrs: int, startpc: int, is_64bit
 
     return path_to_debug_file
 
-def gen_full_trace(elfpath: str, rvflags: str, startpc: int, numinstrs: int, is_64bit: bool):
+# @param startpc the PC from which to trace. Spike itself starts at base_addr.
+def gen_full_trace(elfpath: str, rvflags: str, startpc: int, numinstrs: int, is_64bit: bool, base_addr: int):
     path_to_debug_file = _gen_spike_dbgcmd_file_for_full_trace(numinstrs, startpc, is_64bit)
     print(f"Generated debug file: {path_to_debug_file}")
 
     # Second, run the Spike command
-    spike_shell_command = gen_spike_shell_command(elfpath, rvflags, startpc, ["-d", f"--debug-cmd={path_to_debug_file}"])
+    spike_shell_command = gen_spike_shell_command(elfpath, rvflags, base_addr, ["-d", f"--debug-cmd={path_to_debug_file}"])
 
     print(f"Running Spike command: {' '.join(filter(lambda s: '--debug-cmd' not in s, spike_shell_command))}  Debug file: {path_to_debug_file}")
 
@@ -271,7 +271,7 @@ def debug_top(memsize: int, design_name: str, randseed: int, nmax_bbs: int, auth
     if not FROM_FILE:
         expected_rtl_elfpath = gen_elf_from_bbs(fuzzerstate, False, 'debugctx_expected', fuzzerstate.instance_to_str(), fuzzerstate.design_base_addr)
         start_addr = fuzzerstate.bb_start_addr_seq[start_bb] + 4*start_instr # NO_COMPRESSED
-        expected_spike_out = gen_full_trace(expected_rtl_elfpath, get_design_march_flags_nocompressed(design_name), start_addr + fuzzerstate.design_base_addr, num_interesting_instrs, fuzzerstate.is_design_64bit)
+        expected_spike_out = gen_full_trace(expected_rtl_elfpath, get_design_march_flags_nocompressed(design_name), start_addr + fuzzerstate.design_base_addr, num_interesting_instrs, fuzzerstate.is_design_64bit, fuzzerstate.design_base_addr)
         with open(os.path.join(PATH_TO_TMP, 'spike_expected_trace.txt'), 'w') as f:
             f.write(expected_spike_out)
             print(f"Expected trace written to {os.path.join(PATH_TO_TMP, 'spike_expected_trace.txt')}")
@@ -290,7 +290,7 @@ def debug_top(memsize: int, design_name: str, randseed: int, nmax_bbs: int, auth
     if not FROM_FILE:
         reduced_fuzzerstate = _save_ctx_and_jump_to_pillar_specific_instr(fuzzerstate, start_bb, start_instr)
         reduced_rtl_elfpath = gen_elf_from_bbs(fuzzerstate, False, 'debugctx_reduced', reduced_fuzzerstate.instance_to_str(), reduced_fuzzerstate.design_base_addr)
-        reduced_spike_out = gen_full_trace(reduced_rtl_elfpath, get_design_march_flags_nocompressed(design_name), start_addr + reduced_fuzzerstate.design_base_addr, num_interesting_instrs, fuzzerstate.is_design_64bit)
+        reduced_spike_out = gen_full_trace(reduced_rtl_elfpath, get_design_march_flags_nocompressed(design_name), start_addr + reduced_fuzzerstate.design_base_addr, num_interesting_instrs, fuzzerstate.is_design_64bit, reduced_fuzzerstate.design_base_addr)
         with open(os.path.join(PATH_TO_TMP, 'spike_reduced_trace.txt'), 'w') as f:
             f.write(reduced_spike_out)
             print(f"Expected trace written to {os.path.join(PATH_TO_TMP, 'spike_reduced_trace.txt')}")
@@ -343,6 +343,6 @@ def spike_resolution_debug(fuzzerstate, check_pc_spike_again: bool, start_bb: in
             print('rtl_spike_elfpath:', rtl_spike_elfpath)
         
         start_addr = fuzzerstate.bb_start_addr_seq[start_bb] + 4*start_instr # NO_COMPRESSED
-        spikecheck_out = gen_full_trace(rtl_spike_elfpath, get_design_march_flags_nocompressed(design_name), start_addr + startpc, num_interesting_instrs, fuzzerstate.is_design_64bit)
+        spikecheck_out = gen_full_trace(rtl_spike_elfpath, get_design_march_flags_nocompressed(design_name), start_addr + startpc, num_interesting_instrs, fuzzerstate.is_design_64bit, startpc)
 
         return spikecheck_out

@@ -20,6 +20,41 @@ SPIKE_STARTADDR = 0x80000000
 SPIKE_MEMSIZE = 0x4000000
 SPIKE_MEDELEG_MASK = 0xb3ff
 
+# Spike's built-in devices (riscv/platform.h, riscv/decode.h). A device shadows any
+# memory mapped over it, so the ELF fails to load ("Memory address ... is invalid").
+# (name, base, size). The boot ROM holds the reset vector plus the DTB, rounded up to
+# 4 KiB; 0x2000 leaves room for a DTB larger than 4 KiB.
+SPIKE_DEVICE_RANGES = [
+    ("debug module",  0x00000000, 0x1000),
+    ("boot ROM",      0x00001000, 0x2000),
+    ("CLINT",         0x02000000, 0xc0000),
+    ("PLIC",          0x0c000000, 0x1000000),
+    ("NS16550 UART",  0x10000000, 0x100),
+]
+
+# @brief Check that the memory Spike maps for a design does not collide with Spike's devices.
+# @param base_addr the design boot address, where the test is loaded.
+# @param memsize the number of bytes the test uses from base_addr.
+# @raise ValueError describing every problem found.
+@cache
+def check_spike_mem_layout(base_addr: int, memsize: int):
+    if base_addr == SPIKE_STARTADDR:
+        return # Spike's default DRAM, no -m argument and no device above it.
+    errors = []
+    if memsize > SPIKE_MEMSIZE:
+        errors.append(f"the test needs {memsize:#x} bytes but Spike maps only SPIKE_MEMSIZE={SPIKE_MEMSIZE:#x} bytes")
+    if base_addr % 0x1000:
+        errors.append(f"base {base_addr:#x} is not 4 KiB-aligned (Spike would realign its memory and print a warning on stderr, which Cascade parses)")
+    mem_start, mem_end = base_addr, base_addr + SPIKE_MEMSIZE
+    for name, dev_start, dev_size in SPIKE_DEVICE_RANGES:
+        dev_end = dev_start + dev_size
+        if mem_start < dev_end and dev_start < mem_end:
+            errors.append(f"Spike memory [{mem_start:#x}, {mem_end:#x}) overlaps the Spike {name} at [{dev_start:#x}, {dev_end:#x})")
+    if any("overlaps" in e for e in errors):
+        errors.append("use a boot address at or above 0x20000000")
+    if errors:
+        raise ValueError(f"Design boot address {base_addr:#x} cannot be simulated in Spike: " + "; ".join(errors) + ".")
+
 ###
 # Helper functions
 ###

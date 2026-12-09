@@ -4,7 +4,8 @@
 
 # Toplevel for a cycle of program generation and RTL simulation.
 
-from common.spike import calibrate_spikespeed
+from common.spike import calibrate_spikespeed, check_spike_mem_layout
+from common.designcfgs import get_design_boot_addr
 from common.profiledesign import profile_get_medeleg_mask
 from cascade.fuzzfromdescriptor import gen_new_test_instance, fuzz_single_from_descriptor
 
@@ -39,6 +40,8 @@ def fuzzdesign(design_name: str, num_cores: int, seed_offset: int, can_authorize
     num_workers = num_cores
     assert num_workers > 0
 
+    # Fail fast, before spawning workers, if Spike cannot host the design's memory.
+    check_spike_mem_layout(get_design_boot_addr(design_name), 0)
     calibrate_spikespeed()
     profile_get_medeleg_mask(design_name)
     print(f"Starting parallel testing of `{design_name}` on {num_workers} processes.")
